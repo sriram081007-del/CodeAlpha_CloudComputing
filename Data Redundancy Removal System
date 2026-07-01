@@ -1,0 +1,447 @@
+import hashlib
+import json
+import logging
+import sys
+from dataclasses import dataclass
+from difflib import SequenceMatcher
+from enum import Enum
+from typing import Any, Dict, List, Optional
+
+import sqlite3
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("DataRedundancySystem")
+
+
+# -----------------------------------------------------------
+# Record Status
+# -----------------------------------------------------------
+class RecordStatus(Enum):
+    UNIQUE = "UNIQUE"
+    DUPLICATE = "DUPLICATE"
+    FALSE_POSITIVE = "FALSE_POSITIVE"
+    INVALID = "INVALID"
+
+
+@dataclass
+class ValidationResult:
+    status: RecordStatus
+    confidence: float
+    matched_record_id: Optional[int]
+    reason: str
+
+
+# -----------------------------------------------------------
+# Database Layer
+# -----------------------------------------------------------
+class CloudDatabase:
+
+    def __init__(self, host, dbname, user, password, port=5432):
+        self.conn = psycopg2.connect(
+            host=host,
+            dbname=dbname,
+            user=user,
+            password=password,
+            port=port,
+            sslmode="require"
+        )
+        self.conn.autocommit = False
+        self.initialize_database()
+
+    def initialize_database(self):
+        with self.conn.cursor() as cur:
+
+            cur.execute("""
+            CREATE TABLE IF NOT EXISTS records(
+                id SERIAL PRIMARY KEY,
+                record_hash CHAR(64) UNIQUE NOT NULL,
+                payload JSONB NOT NULL,
+                fingerprint TEXT NOT NULL,
+                status VARCHAR(20) DEFAULT 'UNIQUE',
+                created_at TIMESTAMP DEFAULT NOW()
+            );
+            """)
+
+            cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_hash
+            ON records(record_hash);
+            """)
+
+            cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_fingerprint
+            ON records(fingerprint);
+            """)
+
+            cur.execute("""
+            CREATE TABLE IF NOT EXISTS rejected_log(
+                id SERIAL PRIMARY KEY,
+                payload JSONB,
+                reason TEXT,
+                matched_record_id INTEGER,
+                rejected_at TIMESTAMP DEFAULT NOW()
+            );
+            """)
+
+            self.conn.commit()
+
+    def exact_hash_exists(self, record_hash):
+
+        with self.conn.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM records WHERE record_hash=%s",
+                (record_hash,)
+            )
+            row = cur.fetchone()
+            return row[0] if row else None
+
+    def fetch_candidates(self, fingerprint_prefix, limit=200):
+
+        with self.conn.cursor(cursor_factory=RealDictCursor) as cur:
+
+            cur.execute(
+                """
+                SELECT id,payload,fingerprint
+                FROM records
+                WHERE fingerprint LIKE %s
+                LIMIT %s
+                """,
+                (fingerprint_prefix + "%", limit)
+            )
+
+            return cur.fetchall()
+
+    def insert_record(self, record_hash, payload, fingerprint, status):
+
+        with self.conn.cursor() as cur:
+
+            cur.execute(
+                """
+                INSERT INTO records
+                (record_hash,payload,fingerprint,status)
+
+                VALUES(%s,%s,%s,%s)
+
+                RETURNING id
+                """,
+                (
+                    record_hash,
+                    Json(payload),
+                    fingerprint,
+                    status
+                )
+            )
+
+            new_id = cur.fetchone()[0]
+            self.conn.commit()
+
+            return new_id
+
+    def log_rejected(self, payload, reason, matched_id):
+
+        with self.conn.cursor() as cur:
+
+            cur.execute(
+                """
+                INSERT INTO rejected_log
+                (payload,reason,matched_record_id)
+
+                VALUES(%s,%s,%s)
+                """,
+                (
+                    Json(payload),
+                    reason,
+                    matched_id
+                )
+            )
+
+            self.conn.commit()
+
+    def close(self):
+        self.conn.close()
+
+
+# -----------------------------------------------------------
+# Redundancy Engine
+# -----------------------------------------------------------
+class RedundancyEngine:
+
+    DUPLICATE_THRESHOLD = 0.92
+    REVIEW_THRESHOLD = 0.75
+
+    def __init__(self, db, key_fields):
+
+        self.db = db
+        self.key_fields = key_fields
+
+    @staticmethod
+    def normalize(payload):
+
+        normalized = {}
+
+        for key, value in payload.items():
+
+            if isinstance(value, str):
+                normalized[key] = value.strip().lower()
+            else:
+                normalized[key] = value
+
+        return normalized
+
+    @staticmethod
+    def compute_hash(payload):
+
+        canonical = json.dumps(
+            payload,
+            sort_keys=True,
+            separators=(",", ":")
+        )
+
+        return hashlib.sha256(
+            canonical.encode()
+        ).hexdigest()
+
+    def compute_fingerprint(self, payload):
+
+        text = "|".join(
+            str(payload.get(field, ""))
+            for field in self.key_fields
+        )
+
+        return hashlib.md5(
+            text.encode()
+        ).hexdigest()[:8]
+
+    @staticmethod
+    def similarity_score(a, b):
+
+        return SequenceMatcher(
+            None,
+            json.dumps(a, sort_keys=True),
+            json.dumps(b, sort_keys=True)
+        ).ratio()
+
+    def validate_schema(self, payload):
+
+        if not payload:
+            return False
+
+        for field in self.key_fields:
+
+            if field not in payload:
+                return False
+
+            if payload[field] in ("", None, []):
+                return False
+
+        return True
+
+    def classify(self, raw_payload):
+
+        if not self.validate_schema(raw_payload):
+
+            return ValidationResult(
+                RecordStatus.INVALID,
+                1.0,
+                None,
+                "Missing required fields"
+            )
+
+        payload = self.normalize(raw_payload)
+
+        record_hash = self.compute_hash(payload)
+
+        existing = self.db.exact_hash_exists(record_hash)
+
+        if existing:
+
+            return ValidationResult(
+                RecordStatus.DUPLICATE,
+                1.0,
+                existing,
+                "Exact duplicate found"
+            )
+
+        fingerprint = self.compute_fingerprint(payload)
+
+        candidates = self.db.fetch_candidates(fingerprint)
+
+        best_score = 0
+        best_match = None
+
+        for record in candidates:
+
+            score = self.similarity_score(
+                payload,
+                record["payload"]
+            )
+
+            if score > best_score:
+                best_score = score
+                best_match = record["id"]
+
+        if best_score >= self.DUPLICATE_THRESHOLD:
+
+            return ValidationResult(
+                RecordStatus.DUPLICATE,
+                best_score,
+                best_match,
+                "Highly similar record"
+            )
+
+        elif best_score >= self.REVIEW_THRESHOLD:
+
+            return ValidationResult(
+                RecordStatus.FALSE_POSITIVE,
+                best_score,
+                best_match,
+                "Similar but acceptable"
+            )
+
+        return ValidationResult(
+            RecordStatus.UNIQUE,
+            best_score,
+            None,
+            "Unique record"
+        )
+
+
+# -----------------------------------------------------------
+# Ingestion Pipeline
+# -----------------------------------------------------------
+class IngestionPipeline:
+
+    def __init__(self, db, engine):
+
+        self.db = db
+        self.engine = engine
+
+    def ingest(self, record):
+
+        result = self.engine.classify(record)
+
+        if result.status in (
+            RecordStatus.UNIQUE,
+            RecordStatus.FALSE_POSITIVE
+        ):
+
+            payload = self.engine.normalize(record)
+
+            record_hash = self.engine.compute_hash(payload)
+
+            fingerprint = self.engine.compute_fingerprint(payload)
+
+            new_id = self.db.insert_record(
+                record_hash,
+                payload,
+                fingerprint,
+                result.status.value
+            )
+
+            return {
+                "inserted": True,
+                "id": new_id,
+                "status": result.status.value,
+                "reason": result.reason
+            }
+
+        self.db.log_rejected(
+            record,
+            result.reason,
+            result.matched_record_id
+        )
+
+        return {
+            "inserted": False,
+            "id": result.matched_record_id,
+            "status": result.status.value,
+            "reason": result.reason
+        }
+
+    def bulk_ingest(self, records):
+
+        summary = {
+            "inserted": 0,
+            "duplicates": 0,
+            "false_positives": 0,
+            "invalid": 0,
+            "details": []
+        }
+
+        for record in records:
+
+            response = self.ingest(record)
+
+            summary["details"].append(response)
+
+            if response["inserted"]:
+
+                summary["inserted"] += 1
+
+                if response["status"] == "FALSE_POSITIVE":
+                    summary["false_positives"] += 1
+
+            elif response["status"] == "DUPLICATE":
+                summary["duplicates"] += 1
+
+            elif response["status"] == "INVALID":
+                summary["invalid"] += 1
+
+        return summary
+
+
+# -----------------------------------------------------------
+# Main Program
+# -----------------------------------------------------------
+if __name__ == "__main__":
+
+    db = CloudDatabase(
+        host="your-cloud-db-host.amazonaws.com",
+        dbname="your_db",
+        user="your_user",
+        password="your_password"
+    )
+
+    engine = RedundancyEngine(
+        db,
+        key_fields=["email", "name"]
+    )
+
+    pipeline = IngestionPipeline(
+        db,
+        engine
+    )
+
+    sample_records = [
+
+        {
+            "name": "John Doe",
+            "email": "john@example.com",
+            "city": "Chennai"
+        },
+
+        {
+            "name": "john doe",
+            "email": "JOHN@example.com",
+            "city": "Chennai"
+        },
+
+        {
+            "name": "John D.",
+            "email": "john@example.com",
+            "city": "Mumbai"
+        },
+
+        {
+            "name": "Jane Smith",
+            "email": "jane@example.com",
+            "city": "Delhi"
+        }
+    ]
+
+    summary = pipeline.bulk_ingest(sample_records)
+
+    print(json.dumps(summary, indent=4))
+
+    print(sys.executable)
+
+    db.close()
