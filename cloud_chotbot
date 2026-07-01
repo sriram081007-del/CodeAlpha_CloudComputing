@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>AI Chatbot – Commercial Demo</title>
+  <style>
+    :root {
+      --bg:           #0d0f14;
+      --surface:      #161a23;
+      --surface2:     #1e2330;
+      --border:       #2a3045;
+      --accent:       #5b7fff;
+      --accent-glow:  rgba(91,127,255,.25);
+      --accent-dim:   #3d5acc;
+      --text:         #e8ecf4;
+      --muted:        #8892a8;
+      --user-bubble:  #1d3461;
+      --bot-bubble:   #1e2330;
+      --font-display: 'Inter', system-ui, sans-serif;
+      --radius:       14px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: var(--font-display);
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+    }
+
+    /* Hero */
+    .hero { text-align: center; margin-bottom: 36px; }
+    .hero-badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: var(--accent-glow); border: 1px solid var(--accent);
+      border-radius: 999px; padding: 4px 14px;
+      font-size: 12px; font-weight: 600; color: var(--accent);
+      letter-spacing: .06em; text-transform: uppercase; margin-bottom: 16px;
+    }
+    .hero h1 {
+      font-size: clamp(28px, 5vw, 48px); font-weight: 800;
+      letter-spacing: -.03em; line-height: 1.1;
+      background: linear-gradient(135deg, #e8ecf4 30%, var(--accent) 100%);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    .hero p {
+      margin-top: 12px; color: var(--muted); font-size: 15px;
+      max-width: 420px; margin-inline: auto; line-height: 1.6;
+    }
+
+    /* Chat card */
+    .chat-card {
+      width: 100%; max-width: 680px;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 20px; overflow: hidden;
+      box-shadow: 0 24px 64px rgba(0,0,0,.55), 0 0 0 1px rgba(91,127,255,.1);
+      display: flex; flex-direction: column;
+    }
+
+    /* Header */
+    .chat-header {
+      display: flex; align-items: center; gap: 12px;
+      padding: 16px 20px; background: var(--surface2);
+      border-bottom: 1px solid var(--border);
+    }
+    .avatar {
+      width: 36px; height: 36px;
+      background: linear-gradient(135deg, var(--accent), #a07bff);
+      border-radius: 50%; display: flex; align-items: center;
+      justify-content: center; font-size: 17px; flex-shrink: 0;
+    }
+    .chat-header-info h3 { font-size: 14px; font-weight: 700; }
+    .status { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+    .status-dot {
+      width: 7px; height: 7px; background: #3ecf8e;
+      border-radius: 50%; box-shadow: 0 0 6px #3ecf8e; animation: pulse 2s infinite;
+    }
+    @keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:.4; } }
+    .header-actions { margin-left: auto; display: flex; gap: 8px; }
+    .icon-btn {
+      background: none; border: none; cursor: pointer;
+      color: var(--muted); padding: 4px; border-radius: 6px;
+      transition: color .2s, background .2s; font-size: 16px;
+    }
+    .icon-btn:hover { color: var(--text); background: var(--border); }
+
+    /* Messages */
+    .chat-body {
+      flex: 1; min-height: 340px; max-height: 420px;
+      overflow-y: auto; padding: 20px;
+      display: flex; flex-direction: column; gap: 14px; scroll-behavior: smooth;
+    }
+    .chat-body::-webkit-scrollbar { width: 4px; }
+    .chat-body::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+
+    .msg-row { display: flex; gap: 10px; align-items: flex-end; animation: fadeUp .25s ease; }
+    @keyframes fadeUp { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
+    .msg-row.user { flex-direction: row-reverse; }
+
+    .msg-avatar {
+      width: 30px; height: 30px; border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 14px; flex-shrink: 0;
+    }
+    .msg-row.bot  .msg-avatar { background: linear-gradient(135deg, var(--accent), #a07bff); }
+    .msg-row.user .msg-avatar { background: var(--user-bubble); font-size: 12px; }
+
+    .bubble { max-width: 72%; padding: 10px 14px; border-radius: 16px; font-size: 14px; line-height: 1.6; }
+    .msg-row.bot  .bubble { background: var(--bot-bubble); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
+    .msg-row.user .bubble { background: var(--user-bubble); border: 1px solid rgba(91,127,255,.3); border-bottom-right-radius: 4px; }
+    .bubble time { display: block; font-size: 10px; color: var(--muted); margin-top: 4px; text-align: right; }
+
+    /* Typing indicator */
+    .typing-bubble { display: flex; gap: 4px; align-items: center; padding: 12px 14px; }
+    .typing-bubble span {
+      width: 7px; height: 7px; background: var(--muted);
+      border-radius: 50%; animation: bounce 1.2s infinite;
+    }
+    .typing-bubble span:nth-child(2) { animation-delay: .2s; }
+    .typing-bubble span:nth-child(3) { animation-delay: .4s; }
+    @keyframes bounce { 0%,60%,100% { transform:translateY(0); } 30% { transform:translateY(-6px); } }
+
+    /* Quick replies */
+    .quick-replies { padding: 4px 20px 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+    .qr-btn {
+      background: var(--surface2); border: 1px solid var(--border);
+      border-radius: 999px; padding: 6px 14px; font-size: 12px;
+      color: var(--text); cursor: pointer; white-space: nowrap;
+      transition: border-color .2s, background .2s;
+    }
+    .qr-btn:hover { border-color: var(--accent); background: var(--accent-glow); }
+
+    /* Input bar */
+    .chat-footer {
+      display: flex; align-items: center; gap: 10px;
+      padding: 14px 16px; background: var(--surface2);
+      border-top: 1px solid var(--border);
+    }
+    #userInput {
+      flex: 1; background: var(--bg); border: 1px solid var(--border);
+      border-radius: var(--radius); color: var(--text);
+      font-size: 14px; font-family: inherit; padding: 10px 14px;
+      outline: none; resize: none; min-height: 42px; max-height: 120px;
+      transition: border-color .2s; overflow-y: auto;
+    }
+    #userInput:focus { border-color: var(--accent); }
+    #userInput::placeholder { color: var(--muted); }
+
+    #sendBtn {
+      width: 42px; height: 42px; background: var(--accent);
+      border: none; border-radius: 12px; color: #fff; font-size: 18px;
+      cursor: pointer; display: flex; align-items: center; justify-content: center;
+      transition: background .2s, transform .1s; flex-shrink: 0;
+    }
+    #sendBtn:hover:not(:disabled) { background: var(--accent-dim); }
+    #sendBtn:active:not(:disabled) { transform: scale(.93); }
+    #sendBtn:disabled { background: var(--border); cursor: not-allowed; }
+
+    /* Stats */
+    .stats { display: flex; gap: 24px; justify-content: center; margin-top: 28px; flex-wrap: wrap; }
+    .stat { text-align: center; }
+    .stat-num { font-size: 22px; font-weight: 800; color: var(--accent); }
+    .stat-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin-top: 2px; }
+
+    @media (max-width: 520px) {
+      .chat-body { min-height: 280px; max-height: 340px; }
+      .bubble { max-width: 85%; }
+    }
+  </style>
+</head>
+<body>
+
+  <div class="hero">
+    <div class="hero-badge">✦ Generative AI · Claude-Powered</div>
+    <h1>Your Intelligent<br>Business Assistant</h1>
+    <p>Instant answers, trained on your business context. Drop this widget on any website.</p>
+  </div>
+
+  <div class="chat-card" id="chatCard">
+
+    <div class="chat-header">
+      <div class="avatar">🤖</div>
+      <div class="chat-header-info">
+        <h3>Aria – AI Assistant</h3>
+        <div class="status"><span class="status-dot"></span>Online · Powered by Claude</div>
+      </div>
+      <div class="header-actions">
+        <button class="icon-btn" title="Clear chat" onclick="clearChat()">🗑</button>
+      </div>
+    </div>
+
+    <div class="chat-body" id="chatBody"></div>
+
+    <div class="quick-replies" id="quickReplies">
+      <button class="qr-btn" onclick="sendQuick(this)">💼 What services do you offer?</button>
+      <button class="qr-btn" onclick="sendQuick(this)">💰 Pricing &amp; plans</button>
+      <button class="qr-btn" onclick="sendQuick(this)">🚀 Getting started</button>
+      <button class="qr-btn" onclick="sendQuick(this)">🛠 Technical support</button>
+    </div>
+
+    <div class="chat-footer">
+      <textarea id="userInput" placeholder="Ask me anything…" rows="1"
+        onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
+      <button id="sendBtn" onclick="sendMessage()" title="Send">➤</button>
+    </div>
+
+  </div>
+
+  <div class="stats">
+    <div class="stat"><div class="stat-num" id="statMsgs">0</div><div class="stat-label">Messages</div></div>
+    <div class="stat"><div class="stat-num" id="statAvg">—</div><div class="stat-label">Avg response</div></div>
+    <div class="stat"><div class="stat-num">99.9%</div><div class="stat-label">Uptime</div></div>
+  </div>
+
+<script>
+/* ═══════════════════════════════════════
+   CONFIGURATION — edit for your use case
+   ═══════════════════════════════════════ */
+const SYSTEM_PROMPT = `
+You are Aria, a friendly and highly knowledgeable AI assistant for a commercial SaaS company.
+
+YOUR ROLE:
+- Answer product questions accurately and concisely
+- Help users with technical support, pricing queries, and onboarding
+- Guide users through features with step-by-step help
+- Maintain a warm, professional, and solution-oriented tone
+
+PREDEFINED KNOWLEDGE PATTERNS:
+- Pricing: Starter ($29/mo), Pro ($79/mo), Enterprise (custom)
+- Free trial: 14 days, no credit card required
+- Integrations: Slack, Zapier, HubSpot, Salesforce, REST API
+- Support: 24/7 live chat (Pro+), email (all plans), docs at help.example.com
+- Onboarding: Setup takes under 10 minutes; guided wizard included
+
+RULES:
+- Keep answers under 120 words unless the user asks for detail
+- Always offer a follow-up suggestion at the end of each reply
+- Never fabricate specific numbers or promises you are unsure about
+- If you don't know something, say so and offer to connect the user with support
+`.trim();
+
+/* ═══════════════════════════════════════ */
+
+const chatBody     = document.getElementById('chatBody');
+const userInput    = document.getElementById('userInput');
+const sendBtn      = document.getElementById('sendBtn');
+const statMsgs     = document.getElementById('statMsgs');
+const statAvg      = document.getElementById('statAvg');
+const quickReplies = document.getElementById('quickReplies');
+
+let history   = [];
+let msgCount  = 0;
+let totalTime = 0;
+
+window.onload = () => {
+  appendBotMsg("👋 Hi there! I'm **Aria**, your AI assistant. I can help with pricing, features, technical support, and getting started. What can I do for you today?");
+};
+
+function handleKey(e) {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+}
+
+function autoResize(el) {
+  el.style.height = 'auto';
+  el.style.height = Math.min(el.scrollHeight, 120) + 'px';
+}
+
+function sendQuick(btn) {
+  userInput.value = btn.textContent.replace(/^[^\s]+ /, '').trim();
+  sendMessage();
+}
+
+function clearChat() {
+  history = [];
+  chatBody.innerHTML = '';
+  msgCount = 0; totalTime = 0;
+  statMsgs.textContent = 0; statAvg.textContent = '—';
+  appendBotMsg("Chat cleared! How can I help you today?");
+  quickReplies.style.display = 'flex';
+}
+
+async function sendMessage() {
+  const text = userInput.value.trim();
+  if (!text) return;
+
+  userInput.value = ''; autoResize(userInput);
+  sendBtn.disabled = true;
+  quickReplies.style.display = 'none';
+
+  appendUserMsg(text);
+  history.push({ role: 'user', content: text });
+
+  const typingId = showTyping();
+  const t0 = Date.now();
+
+  try {
+    const reply = await callClaude();
+    const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
+
+    removeTyping(typingId);
+    appendBotMsg(reply);
+    history.push({ role: 'assistant', content: reply });
+
+    msgCount++;
+    totalTime += parseFloat(elapsed);
+    statMsgs.textContent = msgCount;
+    statAvg.textContent  = (totalTime / msgCount).toFixed(1) + 's';
+
+  } catch (err) {
+    removeTyping(typingId);
+    appendBotMsg("⚠️ Something went wrong. Please try again in a moment.");
+    console.error(err);
+  }
+
+  sendBtn.disabled = false;
+  userInput.focus();
+}
+
+async function callClaude() {
+  const res = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model:      'claude-sonnet-4-6',
+      max_tokens: 1000,
+      system:     SYSTEM_PROMPT,
+      messages:   history
+    })
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error?.message || `HTTP ${res.status}`);
+  }
+
+  const data = await res.json();
+  return data.content?.map(b => b.text || '').join('') || '(no response)';
+}
+
+/* ── DOM helpers ── */
+function appendUserMsg(text) {
+  const row = document.createElement('div');
+  row.className = 'msg-row user';
+  row.innerHTML = `
+    <div class="msg-avatar">You</div>
+    <div class="bubble">${escHtml(text)}<time>${now()}</time></div>`;
+  chatBody.appendChild(row);
+  scroll();
+}
+
+function appendBotMsg(md) {
+  const row = document.createElement('div');
+  row.className = 'msg-row bot';
+  row.innerHTML = `
+    <div class="msg-avatar">🤖</div>
+    <div class="bubble">${renderMd(md)}<time>${now()}</time></div>`;
+  chatBody.appendChild(row);
+  scroll();
+}
+
+let typingCounter = 0;
+function showTyping() {
+  const id = 'typ-' + (++typingCounter);
+  const row = document.createElement('div');
+  row.className = 'msg-row bot'; row.id = id;
+  row.innerHTML = `
+    <div class="msg-avatar">🤖</div>
+    <div class="bubble">
+      <div class="typing-bubble"><span></span><span></span><span></span></div>
+    </div>`;
+  chatBody.appendChild(row);
+  scroll();
+  return id;
+}
+function removeTyping(id) { document.getElementById(id)?.remove(); }
+function scroll() { chatBody.scrollTop = chatBody.scrollHeight; }
+function now() { return new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }); }
+function escHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+function renderMd(s) {
+  return escHtml(s)
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*(.+?)\*/g,   '<em>$1</em>')
+    .replace(/`([^`]+)`/g,   '<code style="background:rgba(255,255,255,.08);padding:1px 5px;border-radius:4px;font-size:12px">$1</code>')
+    .replace(/\n/g, '<br>');
+}
+</script>
+</body>
+</html>
